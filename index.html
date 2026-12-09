@@ -1,0 +1,96 @@
+/*余力があればUIを整える
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>会員限定サイト</title>
+  <style>
+    /* 最初は目次ページを隠しておく */
+    #contents-section {
+      display: none;
+    }
+    .error {
+      color: red;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ① ログイン画面エリア -->
+  <div id="login-section">
+    <h2>ログイン</h2>
+    <form id="login-form">
+      <div>
+        <label for="user-id">ID：</label>
+        <input type="text" id="user-id" required>
+      </div>
+      <div>
+        <label for="user-pass">パスワード：</label>
+        <input type="password" id="user-pass" required>
+      </div>
+      <button type="submit">ログイン</button>
+    </form>
+    <p id="error-message" class="error"></p>
+  </div>
+
+  <!-- ② 目次ページエリア（ログイン成功後に表示） -->
+  <div id="contents-section">
+    <h1>目次ページ</h1>
+    <p>ログインに成功しました！</p>
+    <ul>
+      <li><a href="page1.html">第1章：はじめに</a></li>
+      <li><a href="js_kentei2/mock1.html">模擬試験 第1回</a></li>
+      <li><a href="js_kentei2/mock2.html">模擬試験 第2回</a></li>
+      <li><a href="js_kentei2/mock3.html">模擬試験 第3回</a></li>
+    </ul>
+    <button id="logout-btn">ログアウト</button>
+  </div>
+
+  <script>
+    // 正解のIDとパスワード
+    const CORRECT_ID = "admin";
+    const CORRECT_PASS = "1234";
+
+    const loginSection = document.getElementById("login-section");
+    const contentsSection = document.getElementById("contents-section");
+    const loginForm = document.getElementById("login-form");
+    const errorMessage = document.getElementById("error-message");
+    const logoutBtn = document.getElementById("logout-btn");
+
+    // ログイン済みなら最初から目次を表示する（問題ページから戻ったとき）
+    if (sessionStorage.getItem("loggedIn") === "true") {
+      loginSection.style.display = "none";
+      contentsSection.style.display = "block";
+    }
+
+    // ログインボタンが押された時の処理
+    loginForm.addEventListener("submit", function(event) {
+      event.preventDefault(); // 画面のリロードを防ぐ
+
+      const inputId = document.getElementById("user-id").value;
+      const inputPass = document.getElementById("user-pass").value;
+
+      if (inputId === CORRECT_ID && inputPass === CORRECT_PASS) {
+        // 成功したらログイン画面を隠し、目次を表示する
+        loginSection.style.display = "none";
+        contentsSection.style.display = "block";
+        errorMessage.textContent = "";
+        sessionStorage.setItem("loggedIn", "true"); // ログイン済みの印
+      } else {
+        errorMessage.textContent = "IDまたはパスワードが違います。";
+      }
+    });
+
+    // ログアウトボタンが押された時の処理
+    logoutBtn.addEventListener("click", function() {
+      contentsSection.style.display = "none";
+      loginSection.style.display = "block";
+      loginForm.reset(); // 入力欄を空にする
+      sessionStorage.clear(); // ログインの印と受験中のデータ（jsexam:〜）を消す
+    });
+  </script>
+
+</body>
+</html>
