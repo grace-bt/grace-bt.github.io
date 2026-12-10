@@ -239,6 +239,66 @@ a:focus-visible {
   background: var(--accent);
 }
 
+/* ---------- モード選択 ---------- */
+.mode-heading {
+  margin: 8px 0 12px;
+  font-size: 19px;
+}
+
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.mode-card {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-top: 5px solid var(--accent);
+  border-radius: 8px;
+}
+
+.mode-card.mode-practice {
+  border-top-color: var(--ok);
+}
+
+.mode-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.mode-card .notes {
+  flex: 1;
+}
+
+.mode-card .actions {
+  margin-top: auto;
+}
+
+.mode-card.mode-practice .btn.primary {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+.mode-card.mode-practice .btn.primary:hover:not(:disabled) {
+  background: #145c29;
+}
+
+.mode-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--ok);
+  color: #fff;
+  font-size: 0.75em;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
 /* ---------- 受験画面：ヘッダー・フッター ---------- */
 .exam-header,
 .review-header {
@@ -280,6 +340,18 @@ a:focus-visible {
   border-color: var(--ng);
   background: var(--ng);
   color: #fff;
+}
+
+.timer.elapsed {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.score {
+  color: var(--ok);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .finish-btn {
@@ -572,6 +644,84 @@ a:focus-visible {
   white-space: pre-wrap;
 }
 
+/* ---------- 練習モード：答え合わせ ---------- */
+.choices.checked .choice {
+  cursor: default;
+}
+
+.choices.checked .choice:hover {
+  background: none;
+}
+
+.choice.is-answer,
+.choices.checked .choice.is-answer:hover {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.choice.is-mine,
+.choices.checked .choice.is-mine:hover {
+  border-color: var(--ng);
+  background: var(--ng-soft);
+}
+
+.choice.is-answer .choice-text::after {
+  content: "　○ 正解";
+  color: var(--ok);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.choice.is-mine .choice-text::after {
+  content: "　× あなたの答え";
+  color: var(--ng);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 14px;
+}
+
+.check-btn {
+  min-height: 44px;
+  min-width: 140px;
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+.btn.check-btn:hover:not(:disabled) {
+  background: #145c29;
+}
+
+.check-hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.feedback {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left-width: 6px;
+  border-radius: 6px;
+  scroll-margin-bottom: calc(var(--footer-h) + 16px);
+}
+
+.feedback.correct {
+  border-left-color: var(--ok);
+}
+
+.feedback.wrong {
+  border-left-color: var(--ng);
+}
+
 /* ---------- 問題一覧（重ねて開くパネル） ---------- */
 .overlay {
   position: fixed;
@@ -678,6 +828,20 @@ a:focus-visible {
   border-color: var(--flag);
   background: #f2c94c;
   color: #3d2a00;
+}
+
+.list-item.correct,
+.swatch.correct {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: #fff;
+}
+
+.list-item.wrong,
+.swatch.wrong {
+  border-color: var(--ng);
+  background: var(--ng);
+  color: #fff;
 }
 
 .list-item.current {

@@ -1,4 +1,5 @@
 // 画面切替（開始前・受験・結果・解説）・タイマー・回答保持・採点
+// モード：exam（本番：60分・最後にまとめて採点）／practice（練習：時間制限なし・1問ごとに答え合わせ）
 (function () {
   'use strict';
 
@@ -12,8 +13,13 @@
     return;
   }
 
-  const KEY_STATE = 'jsexam:mock' + mock.id + ':state';
-  const KEY_RESULT = 'jsexam:mock' + mock.id + ':result';
+  const KEY_BASE = 'jsexam:mock' + mock.id;
+  const KEY_MODE = KEY_BASE + ':mode'; // 最後に使ったモード（リロード時の復元用）
+  // 本番と練習で保存先を分け、途中データが混ざらないようにする
+  const MODES = {
+    exam: { label: '本番モード', stateKey: KEY_BASE + ':state', resultKey: KEY_BASE + ':result' },
+    practice: { label: '練習モード', stateKey: KEY_BASE + ':practice', resultKey: KEY_BASE + ':practice-result' }
+  };
   const LIMIT_MS = mock.timeLimitMin * 60 * 1000;
   const WARN_MS = 5 * 60 * 1000;
   const INDEX_URL = '../index.html';
@@ -24,8 +30,11 @@
   mock.sections.forEach(sec => sec.questions.forEach(q => flat.push({ sec: sec, q: q })));
   const TOTAL = flat.length;
   const PASS_COUNT = Math.ceil(TOTAL * mock.passRate - 1e-9);
+  const QUESTION_BY_NO = {};
+  flat.forEach(f => { QUESTION_BY_NO[f.q.no] = f.q; });
 
-  let state = null;      // 受験中の状態 { startedAt, answers, flags, current }
+  let mode = 'exam';     // 現在のモード
+  let state = null;      // 受験中の状態 { startedAt, answers, flags, current, checked }
   let timerId = null;
   let ui = {};           // 受験画面の要素
   let sharedOpen = true; // スマホで共通部分を開いているか
@@ -52,19 +61,42 @@
     } catch (e) { /* 何もしない */ }
   }
   function saveState() {
-    if (state) save(KEY_STATE, state);
+    if (state) save(MODES[mode].stateKey, state);
+  }
+  function setMode(m) {
+    mode = m === 'practice' ? 'practice' : 'exam';
+    save(KEY_MODE, mode);
+  }
+  function isPractice() {
+    return mode === 'practice';
+  }
+  function modeOfResult(result) {
+    return result && result.mode === 'practice' ? 'practice' : 'exam';
+  }
+  function loadState(m) {
+    const raw = load(MODES[m].stateKey);
+    return raw && typeof raw.startedAt === 'number' ? normalizeState(raw) : null;
   }
 
   // ---------- 時間 ----------
   function pad(n) {
     return String(n).padStart(2, '0');
   }
+  function remainingOf(st) {
+    return LIMIT_MS - (Date.now() - st.startedAt);
+  }
   function remainingMs() {
-    return LIMIT_MS - (Date.now() - state.startedAt);
+    return remainingOf(state);
   }
   function formatClock(ms) {
     const sec = Math.max(0, Math.ceil(ms / 1000));
     return pad(Math.floor(sec / 60)) + ':' + pad(sec % 60);
+  }
+  function formatElapsed(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(sec / 3600);
+    const rest = pad(Math.floor((sec % 3600) / 60)) + ':' + pad(sec % 60);
+    return h > 0 ? h + ':' + rest : rest;
   }
   function formatDuration(ms) {
     const sec = Math.max(0, Math.round(ms / 1000));
@@ -92,7 +124,8 @@
       startedAt: raw.startedAt,
       answers: raw.answers && typeof raw.answers === 'object' ? raw.answers : {},
       flags: Array.isArray(raw.flags) ? raw.flags : [],
-      current: current
+      current: current,
+      checked: Array.isArray(raw.checked) ? raw.checked : []
     };
   }
 
@@ -103,32 +136,47 @@
   function unansweredCount(answers) {
     return flat.filter(f => typeof answers[f.q.no] !== 'number').length;
   }
+  function isChecked(no) {
+    return isPractice() && state.checked.indexOf(no) !== -1;
+  }
+  function checkedCorrectCount(st) {
+    return st.checked.filter(no => QUESTION_BY_NO[no] && st.answers[no] === QUESTION_BY_NO[no].answer).length;
+  }
 
   function setScreen(name) {
     stopTimer();
-    document.body.className = 'screen-' + name;
+    document.body.className = 'screen-' + name + (isPractice() ? ' mode-practice' : '');
     root.textContent = '';
     window.scrollTo(0, 0);
   }
 
   // ---------- 起動 ----------
   function init() {
-    const saved = load(KEY_STATE);
-    if (saved && typeof saved.startedAt === 'number') {
-      state = normalizeState(saved);
-      if (remainingMs() <= 0) {
-        finish(true); // リロード時に既に時間切れなら、そのまま採点
+    mode = load(KEY_MODE) === 'practice' ? 'practice' : 'exam';
+
+    // 本番の途中データが既に時間切れなら、どのモードで開いても採点を済ませておく
+    const examState = loadState('exam');
+    if (examState && remainingOf(examState) <= 0) {
+      const examResult = buildResult('exam', examState, true);
+      if (mode === 'exam') {
+        showResult(examResult);
         return;
       }
+    }
+
+    const saved = loadState(mode);
+    if (saved) {
+      state = saved;
       if (isReload()) {
         showExam();
       } else {
+        state = null;
         showStart();
       }
       return;
     }
 
-    const result = load(KEY_RESULT);
+    const result = load(MODES[mode].resultKey);
     if (result && isReload()) {
       if (result.view === 'review') {
         showReview(result);
@@ -142,8 +190,8 @@
 
   // ---------- S-02 開始前 ----------
   function showStart() {
+    state = null;
     setScreen('start');
-    const result = load(KEY_RESULT);
 
     const rows = mock.sections.map(sec => {
       const first = sec.questions[0].no;
@@ -155,33 +203,11 @@
       ]);
     });
 
-    const buttons = [];
-    if (state) {
-      buttons.push(el('button', {
-        type: 'button',
-        class: 'btn primary',
-        text: '続きから（残り ' + formatClock(remainingMs()) + '）',
-        onclick: () => showExam()
-      }));
-      buttons.push(el('button', { type: 'button', class: 'btn', text: '最初からやり直す', onclick: startNew }));
-    } else {
-      buttons.push(el('button', { type: 'button', class: 'btn primary', text: '開始', onclick: startNew }));
-      if (result) {
-        buttons.push(el('button', {
-          type: 'button',
-          class: 'btn',
-          text: '前回の結果を見る',
-          onclick: () => showResult(result)
-        }));
-      }
-    }
-    buttons.push(el('a', { class: 'btn link', href: INDEX_URL, text: '目次へ戻る' }));
-
     root.appendChild(el('main', { class: 'page' }, el('div', { class: 'card' }, [
       el('h1', { text: mock.title }),
       el('dl', { class: 'info' }, [
         el('dt', { text: '問題数' }), el('dd', { text: TOTAL + '問（すべて択一式）' }),
-        el('dt', { text: '制限時間' }), el('dd', { text: mock.timeLimitMin + '分' }),
+        el('dt', { text: '制限時間' }), el('dd', { text: mock.timeLimitMin + '分（本番モードのみ）' }),
         el('dt', { text: '合格目安' }),
         el('dd', { text: '得点率 ' + Math.round(mock.passRate * 100) + '%以上（' + PASS_COUNT + '問以上の正解）' })
       ]),
@@ -194,22 +220,90 @@
         ])),
         el('tbody', null, rows)
       ]),
-      el('ul', { class: 'notes' }, [
-        el('li', { text: '開始すると残り時間のカウントダウンが始まります。途中で止めることはできません。' }),
-        el('li', { text: '時間切れになると、その時点の回答で自動的に採点します。' }),
-        el('li', { text: '受験中にページを再読み込みしても、回答と残り時間は残ります（タブを閉じると消えます）。' })
+      el('h2', { class: 'mode-heading', text: 'モードを選んで開始' }),
+      el('div', { class: 'mode-grid' }, [
+        modeCard('exam', [
+          '制限時間は' + mock.timeLimitMin + '分です。開始すると途中で止めることはできません。',
+          '時間切れになると、その時点の回答で自動的に採点します。',
+          '正解と解説は、採点後にまとめて表示します。'
+        ]),
+        modeCard('practice', [
+          '時間制限はありません（経過時間だけを表示します）。',
+          '1問ごとに「答え合わせ」で正誤と解説を確認できます。',
+          '答え合わせをした問題は、回答を変更できません。'
+        ])
       ]),
-      state ? el('p', { class: 'notice', text: '受験途中のデータがあります。残り時間は止まらずに進んでいます。' }) : null,
-      el('div', { class: 'actions' }, buttons)
+      el('p', { class: 'notes', text: 'どちらのモードも、ページを再読み込みしても回答は残ります（タブを閉じると消えます）。本番と練習の途中データは別々に保存されます。' }),
+      el('div', { class: 'actions' }, el('a', { class: 'btn link', href: INDEX_URL, text: '目次へ戻る' }))
     ])));
   }
 
-  function startNew() {
-    if (state && !window.confirm('途中の回答を破棄して、最初から始めますか？')) {
+  function modeCard(m, notes) {
+    const st = loadState(m);
+    const result = load(MODES[m].resultKey);
+    const buttons = [];
+    if (st) {
+      const progressText = m === 'exam'
+        ? '残り ' + formatClock(remainingOf(st))
+        : '答え合わせ ' + st.checked.length + ' / ' + TOTAL + '問';
+      buttons.push(el('button', {
+        type: 'button',
+        class: 'btn primary',
+        text: '続きから（' + progressText + '）',
+        onclick: () => resume(m)
+      }));
+      buttons.push(el('button', { type: 'button', class: 'btn', text: '最初からやり直す', onclick: () => startNew(m) }));
+    } else {
+      buttons.push(el('button', {
+        type: 'button',
+        class: 'btn primary',
+        text: MODES[m].label + 'で開始',
+        onclick: () => startNew(m)
+      }));
+      if (result) {
+        buttons.push(el('button', {
+          type: 'button',
+          class: 'btn',
+          text: '前回の結果を見る',
+          onclick: () => {
+            setMode(m);
+            showResult(result);
+          }
+        }));
+      }
+    }
+
+    return el('section', { class: 'mode-card mode-' + m, dataset: { mode: m } }, [
+      el('h3', { class: 'mode-title', text: MODES[m].label }),
+      el('ul', { class: 'notes' }, notes.map(text => el('li', { text: text }))),
+      st && m === 'exam'
+        ? el('p', { class: 'notice', text: '受験途中のデータがあります。残り時間は止まらずに進んでいます。' })
+        : null,
+      st && m === 'practice'
+        ? el('p', { class: 'notice', text: '練習途中のデータがあります。' })
+        : null,
+      el('div', { class: 'actions' }, buttons)
+    ]);
+  }
+
+  function resume(m) {
+    setMode(m);
+    state = loadState(m);
+    if (!state) {
+      showStart();
       return;
     }
-    remove(KEY_RESULT);
-    state = { startedAt: Date.now(), answers: {}, flags: [], current: flat[0].q.no };
+    showExam();
+  }
+
+  function startNew(m) {
+    const existing = loadState(m);
+    if (existing && !window.confirm('途中の回答を破棄して、最初から始めますか？')) {
+      return;
+    }
+    setMode(m);
+    remove(MODES[m].resultKey);
+    state = { startedAt: Date.now(), answers: {}, flags: [], current: flat[0].q.no, checked: [] };
     saveState();
     showExam();
   }
@@ -219,9 +313,10 @@
     setScreen('exam');
     ui = {};
 
-    ui.timer = el('span', { class: 'timer', role: 'timer', 'aria-live': 'off' });
+    ui.timer = el('span', { class: 'timer' + (isPractice() ? ' elapsed' : ''), role: 'timer', 'aria-live': 'off' });
     ui.progress = el('span', { class: 'progress' });
     ui.unanswered = el('span', { class: 'unanswered' });
+    ui.score = isPractice() ? el('span', { class: 'score' }) : null;
     ui.main = el('main', { class: 'exam-main' });
     ui.prev = el('button', { type: 'button', class: 'btn', text: '◀ 前へ', onclick: () => move(-1) });
     ui.next = el('button', { type: 'button', class: 'btn', text: '次へ ▶', onclick: () => move(1) });
@@ -231,11 +326,20 @@
     } });
 
     root.appendChild(el('header', { class: 'exam-header' }, [
-      el('span', { class: 'exam-title', text: mock.title }),
+      el('span', { class: 'exam-title' }, [
+        mock.title,
+        isPractice() ? el('span', { class: 'mode-badge', text: '練習' }) : null
+      ]),
       ui.progress,
+      ui.score,
       ui.unanswered,
       ui.timer,
-      el('button', { type: 'button', class: 'btn finish-btn', text: '解答を終了', onclick: submit })
+      el('button', {
+        type: 'button',
+        class: 'btn finish-btn',
+        text: isPractice() ? '練習を終了' : '解答を終了',
+        onclick: submit
+      })
     ]));
     root.appendChild(ui.main);
     root.appendChild(el('footer', { class: 'exam-footer' }, [
@@ -253,6 +357,10 @@
 
   function tick() {
     if (!state || !ui.timer) return;
+    if (isPractice()) {
+      ui.timer.textContent = '経過 ' + formatElapsed(Date.now() - state.startedAt);
+      return;
+    }
     const ms = remainingMs();
     ui.timer.textContent = '残り ' + formatClock(ms);
     ui.timer.classList.toggle('warn', ms <= WARN_MS);
@@ -347,6 +455,7 @@
 
   function answerBlock(sec, q) {
     const isSingle = sec.layout === 'single';
+    const checked = isChecked(q.no);
     const children = [];
     if (isSingle) {
       children.push(el('div', { class: 'q-head' }, [
@@ -359,20 +468,87 @@
       if (q.text) children.push(el('p', { class: 'q-text', text: q.text }));
       if (q.code) children.push(R.renderCode(q.code));
     }
-    children.push(R.renderChoices(q, answerOf(q.no), {
+
+    const mine = answerOf(q.no);
+    const choices = R.renderChoices(q, mine, {
       name: 'choice',
       codeFont: !isSingle && sec.no !== 2,
+      disabled: checked,
       onChange: index => selectAnswer(q.no, index)
-    }));
+    });
+    if (checked) {
+      choices.classList.add('checked');
+      choices.querySelectorAll('.choice').forEach(label => {
+        const i = Number(label.dataset.index);
+        if (i === q.answer) label.classList.add('is-answer');
+        if (i === mine && mine !== q.answer) label.classList.add('is-mine');
+      });
+    }
+    children.push(choices);
+
+    ui.checkBtn = null;
+    if (isPractice()) {
+      if (checked) {
+        children.push(feedbackBlock(q, mine));
+      } else {
+        ui.checkBtn = el('button', {
+          type: 'button',
+          class: 'btn primary check-btn',
+          text: '答え合わせ',
+          disabled: typeof mine !== 'number',
+          onclick: () => checkAnswer(q.no)
+        });
+        children.push(el('div', { class: 'check-row' }, [
+          ui.checkBtn,
+          el('span', { class: 'check-hint', text: '選択肢を選んでから押してください。答え合わせ後は変更できません。' })
+        ]));
+      }
+    }
     return el('div', { class: 'question' }, children);
   }
 
+  // 練習モード：答え合わせの結果（○×・正解・解説）
+  function feedbackBlock(q, mine) {
+    const correct = mine === q.answer;
+    return el('div', { class: 'feedback ' + (correct ? 'correct' : 'wrong'), role: 'status' }, [
+      el('div', { class: 'review-q-head' }, [
+        el('span', { class: 'result-mark', text: correct ? '○' : '×' }),
+        el('span', { class: 'status', text: correct ? '正解' : '不正解' })
+      ]),
+      el('p', { class: 'review-answers' }, [
+        'あなたの答え：', el('strong', { text: typeof mine === 'number' ? R.KANA[mine] : '未回答' }),
+        '　正解：', el('strong', { text: R.KANA[q.answer] })
+      ]),
+      el('div', { class: 'explanation' }, [
+        el('div', { class: 'explanation-title', text: '解説' }),
+        el('p', { text: q.explanation })
+      ]),
+      q.tags && q.tags.length
+        ? el('div', { class: 'tags' }, q.tags.map(tag => el('span', { class: 'tag', text: tag })))
+        : null
+    ]);
+  }
+
+  function checkAnswer(no) {
+    if (!isPractice() || typeof answerOf(no) !== 'number' || isChecked(no)) return;
+    state.checked.push(no);
+    saveState();
+    const item = flat.find(f => f.q.no === no);
+    ui.answer.textContent = '';
+    ui.answer.appendChild(answerBlock(item.sec, item.q));
+    updateStatus();
+    const feedback = ui.answer.querySelector('.feedback');
+    if (feedback) feedback.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
   function selectAnswer(no, index) {
+    if (isChecked(no)) return;
     state.answers[no] = index;
     saveState();
     ui.answer.querySelectorAll('.choice').forEach(label => {
       label.classList.toggle('selected', Number(label.dataset.index) === index);
     });
+    if (ui.checkBtn) ui.checkBtn.disabled = false;
     updateStatus();
   }
 
@@ -382,6 +558,9 @@
     const flagged = state.flags.indexOf(no) !== -1;
     ui.progress.textContent = (idx + 1) + ' / ' + TOTAL;
     ui.unanswered.textContent = '未回答 ' + unansweredCount(state.answers);
+    if (ui.score) {
+      ui.score.textContent = '正解 ' + checkedCorrectCount(state) + ' / 答え合わせ ' + state.checked.length;
+    }
     ui.prev.disabled = idx === 0;
     ui.next.disabled = idx === TOTAL - 1;
     ui.flag.textContent = flagged ? '★ 見直し中' : '☆ 見直し';
@@ -413,7 +592,7 @@
     updateStatus();
   }
 
-  // 問題一覧（回答済み・未回答・見直しを3色で表示）
+  // 問題一覧（回答済み・未回答・見直しを色分け。練習モードでは答え合わせの正誤も表示）
   function openList() {
     ui.overlay.textContent = '';
     const groups = mock.sections.map(sec => el('div', { class: 'list-group' }, [
@@ -421,11 +600,23 @@
       el('div', { class: 'list-items' }, sec.questions.map(q => {
         const flagged = state.flags.indexOf(q.no) !== -1;
         const answered = typeof answerOf(q.no) === 'number';
-        const status = flagged ? '見直し' : (answered ? '回答済み' : '未回答');
+        const checked = isChecked(q.no);
+        const correct = checked && answerOf(q.no) === q.answer;
+        let cls = '';
+        let status = '未回答';
+        if (flagged) {
+          cls = ' flagged';
+          status = '見直し';
+        } else if (checked) {
+          cls = correct ? ' correct' : ' wrong';
+          status = correct ? '正解' : '不正解';
+        } else if (answered) {
+          cls = ' answered';
+          status = '回答済み';
+        }
         return el('button', {
           type: 'button',
-          class: 'list-item' + (flagged ? ' flagged' : answered ? ' answered' : '') +
-            (q.no === state.current ? ' current' : ''),
+          class: 'list-item' + cls + (q.no === state.current ? ' current' : ''),
           'aria-label': '(' + q.no + ') ' + status,
           text: String(q.no),
           onclick: () => {
@@ -436,17 +627,25 @@
       }))
     ]));
 
+    const legend = [
+      el('span', { class: 'legend-item' }, [el('span', { class: 'swatch answered' }), isPractice() ? '回答済み（未確認）' : '回答済み']),
+      el('span', { class: 'legend-item' }, [el('span', { class: 'swatch' }), '未回答']),
+      el('span', { class: 'legend-item' }, [el('span', { class: 'swatch flagged' }), '見直し'])
+    ];
+    if (isPractice()) {
+      legend.push(el('span', { class: 'legend-item' }, [el('span', { class: 'swatch correct' }), '正解']));
+      legend.push(el('span', { class: 'legend-item' }, [el('span', { class: 'swatch wrong' }), '不正解']));
+    }
+    const summary = '未回答 ' + unansweredCount(state.answers) + '問 ／ 見直し ' + state.flags.length + '問' +
+      (isPractice() ? ' ／ 正解 ' + checkedCorrectCount(state) + ' / 答え合わせ ' + state.checked.length + '問' : '');
+
     ui.overlay.appendChild(el('div', { class: 'list-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '問題一覧' }, [
       el('div', { class: 'list-header' }, [
         el('h2', { text: '問題一覧' }),
         el('button', { type: 'button', class: 'btn', text: '閉じる', onclick: closeList })
       ]),
-      el('div', { class: 'legend' }, [
-        el('span', { class: 'legend-item' }, [el('span', { class: 'swatch answered' }), '回答済み']),
-        el('span', { class: 'legend-item' }, [el('span', { class: 'swatch' }), '未回答']),
-        el('span', { class: 'legend-item' }, [el('span', { class: 'swatch flagged' }), '見直し'])
-      ]),
-      el('p', { class: 'list-summary', text: '未回答 ' + unansweredCount(state.answers) + '問 ／ 見直し ' + state.flags.length + '問' }),
+      el('div', { class: 'legend' }, legend),
+      el('p', { class: 'list-summary', text: summary }),
       groups
     ]));
     ui.overlay.hidden = false;
@@ -466,14 +665,13 @@
   }
 
   function submit() {
-    if (remainingMs() <= 0) {
+    if (!isPractice() && remainingMs() <= 0) {
       timeUp();
       return;
     }
     const n = unansweredCount(state.answers);
-    const message = n > 0
-      ? '未回答が ' + n + ' 問あります。\n解答を終了して採点しますか？'
-      : '解答を終了して採点しますか？';
+    const action = isPractice() ? '練習を終了して結果を表示しますか？' : '解答を終了して採点しますか？';
+    const message = n > 0 ? '未回答が ' + n + ' 問あります。\n' + action : action;
     if (window.confirm(message)) finish(false);
   }
 
@@ -488,18 +686,25 @@
     return { rows: rows, correct: correct, total: total, passed: correct / total >= data.passRate };
   }
 
+  // 採点して結果を保存し、途中データを消す
+  function buildResult(m, st, byTimeUp) {
+    const now = Date.now();
+    const result = grade(mock, st.answers);
+    result.mode = m;
+    result.answers = st.answers;
+    result.gradedAt = now;
+    result.elapsedMs = m === 'exam' ? Math.min(now - st.startedAt, LIMIT_MS) : now - st.startedAt;
+    result.timeUp = !!byTimeUp;
+    result.view = 'result';
+    save(MODES[m].resultKey, result);
+    remove(MODES[m].stateKey);
+    return result;
+  }
+
   function finish(byTimeUp) {
     stopTimer();
     closeList();
-    const now = Date.now();
-    const result = grade(mock, state.answers);
-    result.answers = state.answers;
-    result.gradedAt = now;
-    result.elapsedMs = Math.min(now - state.startedAt, LIMIT_MS);
-    result.timeUp = !!byTimeUp;
-    result.view = 'result';
-    save(KEY_RESULT, result);
-    remove(KEY_STATE); // 採点したら受験中の状態は消す
+    const result = buildResult(mode, state, byTimeUp);
     state = null;
     showResult(result);
   }
@@ -510,9 +715,10 @@
 
   // ---------- S-04 結果 ----------
   function showResult(result) {
+    mode = modeOfResult(result);
     setScreen('result');
     result.view = 'result';
-    save(KEY_RESULT, result);
+    save(MODES[mode].resultKey, result);
 
     const rate = percent(result.correct, result.total);
     const rows = result.rows.map(row => {
@@ -528,7 +734,11 @@
     });
 
     root.appendChild(el('main', { class: 'page' }, el('div', { class: 'card' }, [
-      el('h1', { text: mock.title + '　結果' }),
+      el('h1', null, [
+        mock.title + '　結果',
+        isPractice() ? el('span', { class: 'mode-badge', text: '練習' }) : null
+      ]),
+      isPractice() ? el('p', { class: 'notice', text: '練習モードの結果です（時間制限なし）。本番の実力を測るには本番モードで受験してください。' }) : null,
       result.timeUp ? el('p', { class: 'notice', text: '時間切れのため、自動で採点しました。' }) : null,
       el('div', { class: 'verdict ' + (result.passed ? 'pass' : 'fail') }, [
         el('span', { class: 'verdict-mark', text: result.passed ? '合格' : '不合格' }),
@@ -537,7 +747,7 @@
       el('dl', { class: 'info' }, [
         el('dt', { text: '正答数' }), el('dd', { text: result.correct + ' / ' + result.total + '問' }),
         el('dt', { text: '得点率' }), el('dd', { text: rate + '%' }),
-        el('dt', { text: '所要時間' }), el('dd', { text: formatDuration(result.elapsedMs) })
+        el('dt', { text: isPractice() ? '経過時間' : '所要時間' }), el('dd', { text: formatDuration(result.elapsedMs) })
       ]),
       el('table', { class: 'table' }, [
         el('caption', { text: '大問ごとの正答率' }),
@@ -550,6 +760,7 @@
       ]),
       el('div', { class: 'actions' }, [
         el('button', { type: 'button', class: 'btn primary', text: '解説を見る', onclick: () => showReview(result) }),
+        el('button', { type: 'button', class: 'btn', text: 'モード選択へ', onclick: showStart }),
         el('a', { class: 'btn link', href: INDEX_URL, text: '目次へ' })
       ])
     ])));
@@ -557,9 +768,10 @@
 
   // ---------- S-05 解説 ----------
   function showReview(result) {
+    mode = modeOfResult(result);
     setScreen('review');
     result.view = 'review';
-    save(KEY_RESULT, result);
+    save(MODES[mode].resultKey, result);
 
     const answers = result.answers || {};
     const wrongCount = flat.filter(f => answers[f.q.no] !== f.q.answer).length;
@@ -585,7 +797,7 @@
       checked: !!result.onlyWrong,
       onchange: event => {
         result.onlyWrong = event.target.checked;
-        save(KEY_RESULT, result);
+        save(MODES[mode].resultKey, result);
         list.classList.toggle('only-wrong', result.onlyWrong);
         empty.hidden = !(result.onlyWrong && wrongCount === 0);
       }
@@ -593,7 +805,10 @@
     empty.hidden = !(result.onlyWrong && wrongCount === 0);
 
     root.appendChild(el('header', { class: 'review-header' }, [
-      el('span', { class: 'exam-title', text: mock.title + '　解説' }),
+      el('span', { class: 'exam-title' }, [
+        mock.title + '　解説',
+        isPractice() ? el('span', { class: 'mode-badge', text: '練習' }) : null
+      ]),
       el('label', { class: 'filter' }, [filter, '間違えた問題だけ（' + wrongCount + '問）']),
       el('span', { class: 'review-actions' }, [
         el('button', { type: 'button', class: 'btn', text: '結果に戻る', onclick: () => showResult(result) }),
